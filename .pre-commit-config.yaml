@@ -71,7 +71,7 @@ repos:
         # `Mapped` / `declared_attr` resolve to `Any` in the isolated hook
         # environment and the guard cannot tell the fix from a revert.
         additional_dependencies: [
-            sqlalchemy==2.0.52,
+            sqlalchemy==2.0.58,
             types-cachetools,
             types-simplejson,
             types-python-dateutil,
