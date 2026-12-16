@@ -34,7 +34,7 @@ Example:
 """
 
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Literal, Optional, Union
 
 import click
@@ -49,15 +49,46 @@ github_repo = os.environ.get("GITHUB_REPOSITORY", "apache/superset")
 def request(
     method: Literal["GET", "POST", "DELETE", "PUT"], endpoint: str, **kwargs: Any
 ) -> dict[str, Any]:
-    resp = requests.request(  # noqa: S113
+    kwargs.setdefault("timeout", 30)
+    timeout = kwargs.pop("timeout")
+    response = requests.request(
         method,
         f"https://api.github.com/{endpoint.lstrip('/')}",
         headers={"Authorization": f"Bearer {github_token}"},
+        timeout=timeout,
         **kwargs,
-    ).json()
-    if "message" in resp:
-        raise ClickException(f"{endpoint} >> {resp['message']} <<")
-    return resp
+    )
+    data: Any = None
+    if response.content and response.content.strip():
+        try:
+            data = response.json()
+        except ValueError as err:
+            if not response.ok:
+                reason = response.reason or "HTTP error"
+                raise ClickException(
+                    f"{endpoint} >> HTTP {response.status_code}: {reason} <<"
+                ) from err
+            raise ClickException(
+                f"{endpoint} >> Invalid JSON response (HTTP {response.status_code}) <<"
+            ) from err
+
+    if not response.ok:
+        if isinstance(data, dict) and "message" in data:
+            raise ClickException(
+                f"{endpoint} >> HTTP {response.status_code}: {data['message']} <<"
+            )
+        reason = response.reason or "HTTP error"
+        raise ClickException(f"{endpoint} >> HTTP {response.status_code}: {reason} <<")
+
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ClickException(
+            f"{endpoint} >> Unexpected JSON response type: {type(data).__name__} <<"
+        )
+    if "message" in data:
+        raise ClickException(f"{endpoint} >> {data['message']} <<")
+    return data
 
 
 def list_runs(
@@ -70,15 +101,19 @@ def list_runs(
     if params is None:
         params = {}
     page = 1
+    per_page = 100
     total_count = 10000
-    while page * 100 < total_count:
+    while (page - 1) * per_page < total_count:
         result = request(
             "GET",
             f"/repos/{repo}/actions/runs",
-            params={**params, "per_page": 100, "page": page},
+            params={**params, "per_page": per_page, "page": page},
         )
-        total_count = result["total_count"]
-        yield from result["workflow_runs"]
+        total_count = result.get("total_count", 0)
+        workflow_runs = result.get("workflow_runs", [])
+        if not workflow_runs:
+            break
+        yield from workflow_runs
         page += 1
 
 
@@ -155,7 +190,7 @@ Date:   {date_str}
 def cancel_github_workflows(  # noqa: C901
     branch_or_pull: Optional[str],
     repo: str,
-    event: list[str],
+    event: Sequence[str],
     include_last: bool,
     include_running: bool,
 ) -> None:
@@ -192,7 +227,7 @@ def cancel_github_workflows(  # noqa: C901
         user = None
         branch = branch_or_pull
         if branch and ":" in branch:
-            [user, branch] = branch.split(":", 2)
+            user, branch = branch.split(":", 1)
         runs = get_runs(
             repo,
             branch=branch,
